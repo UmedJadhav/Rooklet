@@ -1,0 +1,14 @@
+/bin/
+/artifacts/
+/.cache/
+*.test
+coverage.out
+.env
+.env.*
+!.env.example
+.DS_Store
+
+__pycache__/
+/web/node_modules/
+/web/test-results/
+/web/playwright-report/
