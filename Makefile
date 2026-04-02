@@ -2,7 +2,7 @@ GO ?= go
 export GOTOOLCHAIN := local
 RACE_PACKAGES ?= 1
 
-.PHONY: toolchain fixture build test vet race verify demo
+.PHONY: toolchain fixture build test vet race verify demo lab-test lab-race lab-vet
 toolchain:
 	@test "$$($(GO) env GOVERSION)" = "go$$(cat .go-version)" || (echo "Install Go $$(cat .go-version)"; exit 1)
 
@@ -13,13 +13,13 @@ fixture: toolchain
 	@mkdir -p artifacts
 	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/hello.wasm ./labs/fixtures/hello
 
-test: fixture
+test: fixture lab-test
 	$(GO) test -count=1 ./...
 
-vet: toolchain
+vet: toolchain lab-vet
 	$(GO) vet ./...
 
-race: fixture
+race: fixture lab-race
 	$(GO) test -race -count=1 -p $(RACE_PACKAGES) ./...
 
 verify: build test vet race
@@ -28,3 +28,13 @@ verify: build test vet race
 
 demo: fixture
 	$(GO) run ./labs/hello -wasm artifacts/hello.wasm
+
+# Root ./... does not traverse the teaching interpreter's separate module.
+lab-test: toolchain
+	cd labs/wasm-inspect && $(GO) test -count=1 ./...
+
+lab-race: toolchain
+	cd labs/wasm-inspect && $(GO) test -race -count=1 -p $(RACE_PACKAGES) ./...
+
+lab-vet: toolchain
+	cd labs/wasm-inspect && $(GO) vet ./...
