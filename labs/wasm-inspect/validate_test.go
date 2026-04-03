@@ -1,6 +1,7 @@
 package wasm
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
@@ -54,7 +55,23 @@ func FuzzParse(f *testing.F) {
 		if len(b) > MaxModuleBytes {
 			return
 		}
-		// Execution coverage arrives with Instance in the next lesson.
-		_, _ = Parse(b)
+		m, err := Parse(b)
+		if err != nil {
+			return
+		}
+		i, err := m.Instantiate(Host{Log: func(context.Context, []byte) error { return nil }})
+		if err != nil {
+			return
+		}
+		for n, e := range m.exports {
+			if n >= 8 {
+				break
+			}
+			if e.kind != 0 {
+				continue
+			}
+			sig := m.types[m.functions[e.index].typeIndex]
+			_, _ = i.Invoke(context.Background(), e.name, make([]uint32, sig.params), 256)
+		}
 	})
 }
