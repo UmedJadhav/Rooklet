@@ -24,7 +24,7 @@ race: fixture lab-race
 
 verify: build test vet race
 	$(GO) mod verify
-	@test -z "$$(gofmt -l internal labs)"
+	@test -z "$$(gofmt -l abi internal labs)"
 
 demo: fixture
 	$(GO) run ./labs/hello -wasm artifacts/hello.wasm
