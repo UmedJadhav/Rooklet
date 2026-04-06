@@ -12,6 +12,7 @@ import (
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"rooklet.local/rooklet/internal/invocation"
 )
 
@@ -26,7 +27,10 @@ const (
 
 type Profile string
 
-const Pure Profile = "pure-v1"
+const (
+	Pure        Profile = "pure-v1"
+	WASICommand Profile = "wasi-command-v1"
+)
 
 // Config contains host-selected limits. Linear memory excludes compiler/code/Go RSS.
 type Config struct {
@@ -74,6 +78,8 @@ type Timings struct {
 	Execute     time.Duration `json:"execute_ns"`
 }
 type Result struct {
+	Stdout  []byte
+	Stderr  []byte
 	Values  []uint64
 	Timings Timings
 }
@@ -156,11 +162,12 @@ type Program struct {
 	runtime  wazero.Runtime
 	compiled wazero.CompiledModule
 	closed   bool
+	profile  Profile
 }
 
 func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Program, Timings, error) {
 	var timing Timings
-	if profile != Pure {
+	if profile != Pure && profile != WASICommand {
 		return nil, timing, failure(invocation.InvalidABI, errors.New("unsupported profile"))
 	}
 	if len(a.data) < 8 || len(a.data) > e.config.MaxArtifactBytes {
@@ -200,8 +207,19 @@ func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Pro
 	} else if err != nil {
 		err = failure(invocation.InvalidArtifact, err)
 	}
-	if err == nil && (len(compiled.ImportedFunctions()) != 0 || len(compiled.ImportedMemories()) != 0) {
-		err = failure(invocation.InvalidABI, errors.New("pure profile forbids imports"))
+	if err == nil {
+		err = validateImportKinds(a.data, profile)
+		if err == nil {
+			err = validateProfile(compiled, profile)
+		}
+	}
+	if err == nil && profile == WASICommand {
+		_, err = wasi_snapshot_preview1.Instantiate(ctx, r)
+		if err != nil {
+			err = failure(invocation.PlatformError, err)
+		} else {
+			err = validateWASIImports(compiled, r.Module(wasi_snapshot_preview1.ModuleName))
+		}
 	}
 	if err != nil {
 		if compiled != nil {
@@ -211,7 +229,7 @@ func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Pro
 		return nil, timing, err
 	}
 	ok = true
-	return &Program{engine: e, runtime: r, compiled: compiled}, timing, nil
+	return &Program{engine: e, runtime: r, compiled: compiled, profile: profile}, timing, nil
 }
 func (p *Program) Close() error {
 	p.mu.Lock()
@@ -238,8 +256,11 @@ func (p *Program) Call(ctx context.Context, export string, params ...uint64) (Re
 	if p.closed {
 		return result, failure(invocation.WorkerUnavailable, errors.New("program closed"))
 	}
+	if p.profile != Pure {
+		return result, failure(invocation.InvalidABI, errors.New("not a pure program"))
+	}
 	def := p.compiled.ExportedFunctions()[export]
-	if def == nil || len(params) != len(def.ParamTypes()) || len(params) > 32 || len(def.ResultTypes()) > 32 {
+	if def == nil || len(params) != len(def.ParamTypes()) || len(params) > 32 || len(def.ResultTypes()) > 32 || !numericSignature(def) {
 		return result, failure(invocation.InvalidABI, errors.New("export signature"))
 	}
 	start := time.Now()
@@ -272,4 +293,17 @@ func executionFailure(ctx context.Context, err error) error {
 		return contextFailure(ctx.Err())
 	}
 	return failure(invocation.GuestTrap, err)
+}
+
+func numericSignature(def api.FunctionDefinition) bool {
+	for _, types := range [][]api.ValueType{def.ParamTypes(), def.ResultTypes()} {
+		for _, typ := range types {
+			switch typ {
+			case api.ValueTypeI32, api.ValueTypeI64, api.ValueTypeF32, api.ValueTypeF64:
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }

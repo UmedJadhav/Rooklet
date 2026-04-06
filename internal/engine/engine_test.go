@@ -26,6 +26,8 @@ func newEngine(t *testing.T, mode Mode) *Engine {
 	t.Helper()
 	c := DefaultConfig()
 	c.Mode = mode
+	// Race instrumentation makes the Go command compiler substantially slower.
+	c.CompileTimeout = time.Minute
 	e, err := New(c)
 	if err != nil {
 		t.Fatal(err)
