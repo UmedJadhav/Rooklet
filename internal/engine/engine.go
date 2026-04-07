@@ -334,7 +334,7 @@ func (p *Program) Call(ctx context.Context, export string, params ...uint64) (Re
 		return result, executionFailure(ctx, err)
 	}
 	start = time.Now()
-	values, err := mod.ExportedFunction(export).Call(ctx, params...)
+	values, err := mod.ExportedFunction(export).Call(ctx, append([]uint64(nil), params...)...)
 	result.Timings.Execute = time.Since(start)
 	if err != nil {
 		return result, executionFailure(ctx, err)

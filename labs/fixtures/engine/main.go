@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 )
 
 var calls int
@@ -17,6 +18,14 @@ func main() {
 		panic(err)
 	}
 	switch string(b) {
+	case "sleep":
+		time.Sleep(time.Hour)
+	case "stdout-limit":
+		fmt.Print(strings.Repeat("x", 1<<20))
+		return
+	case "stderr-limit":
+		fmt.Fprint(os.Stderr, strings.Repeat("x", 64<<10))
+		return
 	case "trap":
 		panic("intentional guest failure")
 	case "loop":

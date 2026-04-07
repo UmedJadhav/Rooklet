@@ -164,3 +164,19 @@ func TestCallAdmissionDoesNotQueue(t *testing.T) {
 	assertCode(t, err, invocation.Cancelled)
 	p.mu.Unlock()
 }
+
+func TestPureSignatureBounds(t *testing.T) {
+	e := newEngine(t, Interpreter)
+	for _, item := range []struct {
+		name, export string
+		args         []uint64
+	}{{"many-results", "many", nil}, {"reference-param", "ref", []uint64{0}}} {
+		p, _, err := e.Compile(context.Background(), artifact(t, "testdata/"+item.name+".wasm"), Pure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Call(context.Background(), item.export, item.args...)
+		assertCode(t, err, invocation.InvalidABI)
+		p.Close()
+	}
+}

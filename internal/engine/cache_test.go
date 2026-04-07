@@ -246,3 +246,70 @@ func TestLRUEvictsOldestIdle(t *testing.T) {
 		t.Fatal("wrong LRU victim")
 	}
 }
+
+func TestSharedCodeConcurrentFreshInstances(t *testing.T) {
+	for _, mode := range []Mode{Interpreter, Compiler} {
+		t.Run(string(mode), func(t *testing.T) {
+			e := newEngine(t, mode)
+			a := artifact(t, "testdata/behavior.wasm")
+			var wg sync.WaitGroup
+			errs := make(chan error, 8)
+			for range 8 {
+				p, _, err := e.Compile(context.Background(), a, Pure)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wg.Go(func() {
+					defer p.Close()
+					for range 50 {
+						r, err := p.Call(context.Background(), "state")
+						if err != nil {
+							errs <- err
+							return
+						}
+						if len(r.Values) != 1 || r.Values[0] != 2 {
+							errs <- errors.New("shared mutable state")
+							return
+						}
+					}
+				})
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Error(err)
+			}
+			if s := e.Stats(); s.Entries != 1 || s.ActivePrograms != 0 || s.ActiveInstances != 0 {
+				t.Fatal(s)
+			}
+		})
+	}
+}
+func TestABIFailureAndCompileBudgetReleaseCache(t *testing.T) {
+	c := DefaultConfig()
+	c.Mode = Interpreter
+	c.CompileTimeout = time.Millisecond
+	e, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close(context.Background())
+	_, _, err = e.Compile(context.Background(), artifact(t, "../../artifacts/engine.wasm"), WASICommand)
+	assertCode(t, err, invocation.Timeout)
+	if s := e.Stats(); s.ArtifactBytes != 0 || s.ActivePrograms != 0 || s.Entries != 0 {
+		t.Fatal(s)
+	}
+	e.config.CompileTimeout = time.Second
+	for range 10 {
+		_, _, err = e.Compile(context.Background(), artifact(t, "testdata/wrong-wasi.wasm"), WASICommand)
+		assertCode(t, err, invocation.InvalidABI)
+	}
+	if s := e.Stats(); s.ArtifactBytes != 0 || s.ActivePrograms != 0 || s.Entries != 0 {
+		t.Fatal(s)
+	}
+	p, _, err := e.Compile(context.Background(), artifact(t, "testdata/behavior.wasm"), Pure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+}

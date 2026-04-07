@@ -1,4 +1,13 @@
 (module
+ (type $ret (func (result i32)))
+ (table 1 funcref)
+ (func $one (type $ret) i32.const 1)
+ (func $two (type $ret) i32.const 2)
+ (elem (i32.const 0) $one)
+ (elem declare func $two)
+ (func (export "table-state") (result i32)
+  i32.const 0 call_indirect (type $ret)
+  i32.const 0 ref.func $two table.set)
  (memory (export "memory") 1)
  (global $counter (mut i32) (i32.const 0))
  (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)

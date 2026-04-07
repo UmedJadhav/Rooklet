@@ -157,3 +157,20 @@ func TestAllImportKinds(t *testing.T) {
 		}
 	}
 }
+
+func TestTableStateIsFresh(t *testing.T) {
+	for _, mode := range []Mode{Interpreter, Compiler} {
+		e := newEngine(t, mode)
+		p, _, err := e.Compile(context.Background(), artifact(t, "testdata/behavior.wasm"), Pure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 20 {
+			r, err := p.Call(context.Background(), "table-state")
+			if err != nil || r.Values[0] != 1 {
+				t.Fatal(r, err)
+			}
+		}
+		p.Close()
+	}
+}
