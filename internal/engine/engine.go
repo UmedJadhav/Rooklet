@@ -34,15 +34,19 @@ const (
 
 // Config contains host-selected limits. Linear memory excludes compiler/code/Go RSS.
 type Config struct {
-	Mode             Mode
-	MemoryPages      uint32
-	MaxArtifactBytes int
-	MaxConcurrent    int
-	CompileTimeout   time.Duration
-	InvokeTimeout    time.Duration
+	Mode               Mode
+	MemoryPages        uint32
+	MaxArtifactBytes   int
+	MaxConcurrent      int
+	CompileTimeout     time.Duration
+	InvokeTimeout      time.Duration
+	CacheArtifactBytes int
+	CacheEntries       int
 }
 
-func DefaultConfig() Config { return Config{Compiler, 2048, 10 << 20, 8, 5 * time.Second, time.Second} }
+func DefaultConfig() Config {
+	return Config{Mode: Compiler, MemoryPages: 2048, MaxArtifactBytes: 10 << 20, MaxConcurrent: 8, CompileTimeout: 5 * time.Second, InvokeTimeout: time.Second, CacheArtifactBytes: 32 << 20, CacheEntries: 16}
+}
 func (c Config) validate() error {
 	if c.Mode != Compiler && c.Mode != Interpreter {
 		return fmt.Errorf("unsupported engine mode")
@@ -50,7 +54,7 @@ func (c Config) validate() error {
 	if c.Mode == Compiler && !(runtime.GOARCH == "arm64" || runtime.GOARCH == "amd64") {
 		return fmt.Errorf("compiler unsupported on this architecture")
 	}
-	if c.MemoryPages == 0 || c.MemoryPages > 65536 || c.MaxArtifactBytes < 8 || c.MaxArtifactBytes > 10<<20 || c.MaxConcurrent < 1 || c.MaxConcurrent > 128 || c.CompileTimeout <= 0 || c.InvokeTimeout <= 0 {
+	if c.MemoryPages == 0 || c.MemoryPages > 65536 || c.MaxArtifactBytes < 8 || c.MaxArtifactBytes > 10<<20 || c.MaxConcurrent < 1 || c.MaxConcurrent > 128 || c.CompileTimeout <= 0 || c.InvokeTimeout <= 0 || c.CacheArtifactBytes < 8 || c.CacheArtifactBytes > 1<<30 || c.CacheEntries < 1 || c.CacheEntries > 1024 {
 		return fmt.Errorf("invalid engine limits")
 	}
 	return nil
@@ -73,6 +77,8 @@ func (a Artifact) Digest() string { return fmt.Sprintf("%x", a.digest) }
 func (a Artifact) Size() int      { return len(a.data) }
 
 type Timings struct {
+	CacheHit    bool          `json:"cache_hit"`
+	CompileWait time.Duration `json:"compile_wait_ns"`
 	Compile     time.Duration `json:"compile_ns"`
 	Instantiate time.Duration `json:"instantiate_ns"`
 	Execute     time.Duration `json:"execute_ns"`
@@ -87,20 +93,27 @@ type Result struct {
 // Engine owns admission. Compile consumes a slot until Program.Close, including
 // time waiting for the single compiler. There is no unbounded queue/goroutine.
 type Engine struct {
-	config      Config
-	slots       chan struct{}
-	compileGate chan struct{}
-	mu          sync.Mutex
-	closing     bool
-	active      int
-	drained     chan struct{}
+	config                  Config
+	slots                   chan struct{}
+	compileGate             chan struct{}
+	mu                      sync.Mutex
+	closing                 bool
+	active                  int
+	drained                 chan struct{}
+	cache                   map[CacheKey]*cacheEntry
+	cacheBytes              int
+	sequence                uint64
+	hits, misses, evictions uint64
+	instances               int
+	closeOnce               sync.Once
+	closeErr                error
 }
 
 func New(c Config) (*Engine, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	return &Engine{config: c, slots: make(chan struct{}, c.MaxConcurrent), compileGate: make(chan struct{}, 1), drained: make(chan struct{})}, nil
+	return &Engine{config: c, slots: make(chan struct{}, c.MaxConcurrent), compileGate: make(chan struct{}, 1), drained: make(chan struct{}), cache: make(map[CacheKey]*cacheEntry)}, nil
 }
 func (e *Engine) admit() error {
 	e.mu.Lock()
@@ -139,7 +152,16 @@ func (e *Engine) Close(ctx context.Context) error {
 	e.mu.Unlock()
 	select {
 	case <-e.drained:
-		return nil
+		e.closeOnce.Do(func() {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			for key, entry := range e.cache {
+				e.closeErr = errors.Join(e.closeErr, entry.close())
+				delete(e.cache, key)
+			}
+			e.cacheBytes = 0
+		})
+		return e.closeErr
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -154,7 +176,7 @@ func (e *Engine) runtimeConfig() wazero.RuntimeConfig {
 	return c.WithCoreFeatures(api.CoreFeaturesV2).WithMemoryLimitPages(e.config.MemoryPages).WithCloseOnContextDone(true).WithDebugInfoEnabled(false)
 }
 
-// Program owns the compiled code/runtime and one engine admission slot. Calls
+// Program owns a reference to compiled code and one engine admission slot. Calls
 // are serial per Program; each call creates and closes fresh mutable guest state.
 type Program struct {
 	mu       sync.Mutex
@@ -163,6 +185,7 @@ type Program struct {
 	compiled wazero.CompiledModule
 	closed   bool
 	profile  Profile
+	entry    *cacheEntry
 }
 
 func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Program, Timings, error) {
@@ -187,15 +210,34 @@ func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Pro
 	}()
 	ctx, cancel := context.WithTimeout(ctx, e.config.CompileTimeout)
 	defer cancel()
+	waitStart := time.Now()
 	select {
 	case e.compileGate <- struct{}{}:
 		defer func() { <-e.compileGate }()
 	case <-ctx.Done():
 		return nil, timing, contextFailure(ctx.Err())
 	}
+	timing.CompileWait = time.Since(waitStart)
 	if err := ctx.Err(); err != nil {
 		return nil, timing, contextFailure(err)
 	}
+	key := e.Key(a, profile)
+	if cached := e.lookup(key); cached != nil {
+		ok = true
+		timing.CacheHit = true
+		return e.program(cached), timing, nil
+	}
+	if err := e.reserve(a.Size()); err != nil {
+		return nil, timing, err
+	}
+	reserved := true
+	defer func() {
+		if reserved {
+			e.mu.Lock()
+			e.cacheBytes -= a.Size()
+			e.mu.Unlock()
+		}
+	}()
 	r := wazero.NewRuntimeWithConfig(ctx, e.runtimeConfig())
 	start := time.Now()
 	compiled, err := r.CompileModule(ctx, []byte(a.data))
@@ -228,8 +270,20 @@ func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Pro
 		_ = r.Close(context.Background())
 		return nil, timing, err
 	}
+	if ctx.Err() != nil {
+		_ = compiled.Close(context.Background())
+		_ = r.Close(context.Background())
+		return nil, timing, contextFailure(ctx.Err())
+	}
+	entry := &cacheEntry{key: key, artifact: a, runtime: r, compiled: compiled, refs: 1}
+	e.mu.Lock()
+	e.sequence++
+	entry.used = e.sequence
+	e.cache[key] = entry
+	e.mu.Unlock()
+	reserved = false
 	ok = true
-	return &Program{engine: e, runtime: r, compiled: compiled, profile: profile}, timing, nil
+	return e.program(entry), timing, nil
 }
 func (p *Program) Close() error {
 	p.mu.Lock()
@@ -238,9 +292,14 @@ func (p *Program) Close() error {
 		return nil
 	}
 	p.closed = true
-	err := errors.Join(p.compiled.Close(context.Background()), p.runtime.Close(context.Background()))
+	p.engine.mu.Lock()
+	p.entry.refs--
+	p.engine.mu.Unlock()
+	p.entry = nil
+	p.runtime = nil
+	p.compiled = nil
 	p.engine.release()
-	return err
+	return nil
 }
 func (p *Program) Call(ctx context.Context, export string, params ...uint64) (Result, error) {
 	var result Result
@@ -263,6 +322,8 @@ func (p *Program) Call(ctx context.Context, export string, params ...uint64) (Re
 	if def == nil || len(params) != len(def.ParamTypes()) || len(params) > 32 || len(def.ResultTypes()) > 32 || !numericSignature(def) {
 		return result, failure(invocation.InvalidABI, errors.New("export signature"))
 	}
+	p.engine.instance(1)
+	defer p.engine.instance(-1)
 	start := time.Now()
 	mod, err := p.runtime.InstantiateModule(ctx, p.compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
 	result.Timings.Instantiate = time.Since(start)

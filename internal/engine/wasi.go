@@ -114,6 +114,8 @@ func (p *Program) Run(ctx context.Context, input []byte) (Result, error) {
 		case <-ctx.Done():
 		}
 	})
+	p.engine.instance(1)
+	defer p.engine.instance(-1)
 	start := time.Now()
 	mod, err := p.runtime.InstantiateModule(ctx, p.compiled, config)
 	result.Timings.Instantiate = time.Since(start)
