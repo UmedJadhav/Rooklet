@@ -13,6 +13,7 @@ fixture: toolchain
 	@mkdir -p artifacts
 	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/hello.wasm ./labs/fixtures/hello
 	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/engine.wasm ./labs/fixtures/engine
+	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/function.wasm ./labs/fixtures/function
 
 test: fixture lab-test
 	$(GO) test -count=1 ./...

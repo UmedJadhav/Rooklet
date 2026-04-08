@@ -30,6 +30,7 @@ type Profile string
 const (
 	Pure        Profile = "pure-v1"
 	WASICommand Profile = "wasi-command-v1"
+	FunctionV1  Profile = "function-abi-v1"
 )
 
 // Config contains host-selected limits. Linear memory excludes compiler/code/Go RSS.
@@ -190,7 +191,7 @@ type Program struct {
 
 func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Program, Timings, error) {
 	var timing Timings
-	if profile != Pure && profile != WASICommand {
+	if profile != Pure && profile != WASICommand && profile != FunctionV1 {
 		return nil, timing, failure(invocation.InvalidABI, errors.New("unsupported profile"))
 	}
 	if len(a.data) < 8 || len(a.data) > e.config.MaxArtifactBytes {
@@ -255,7 +256,7 @@ func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Pro
 			err = validateProfile(compiled, profile)
 		}
 	}
-	if err == nil && profile == WASICommand {
+	if err == nil && (profile == WASICommand || profile == FunctionV1) {
 		_, err = wasi_snapshot_preview1.Instantiate(ctx, r)
 		if err != nil {
 			err = failure(invocation.PlatformError, err)

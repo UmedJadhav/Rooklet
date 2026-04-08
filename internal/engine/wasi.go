@@ -12,12 +12,13 @@ import (
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
+	"rooklet.local/rooklet/abi"
 	"rooklet.local/rooklet/internal/invocation"
 )
 
 const (
-	MaxInputBytes  = 1 << 20
-	MaxOutputBytes = 1 << 20
+	MaxInputBytes  = abi.MaxFrameBytes
+	MaxOutputBytes = abi.MaxFrameBytes
 	MaxLogBytes    = 64 << 10
 )
 
@@ -31,7 +32,7 @@ func validateProfile(c wazero.CompiledModule, profile Profile) error {
 			return failure(invocation.InvalidABI, errors.New("import not allowed"))
 		}
 	}
-	if profile == WASICommand {
+	if profile == WASICommand || profile == FunctionV1 {
 		f := c.ExportedFunctions()["_start"]
 		if f == nil || len(f.ParamTypes()) != 0 || len(f.ResultTypes()) != 0 {
 			return failure(invocation.InvalidABI, errors.New("command requires _start () -> ()"))
@@ -81,6 +82,13 @@ func (r requestReader) Read(b []byte) (int, error) {
 // or caller-provided host I/O. Clocks are real; default randomness is deterministic
 // and not suitable for cryptography. Sleeping is interruptible by this request.
 func (p *Program) Run(ctx context.Context, input []byte) (Result, error) {
+	if p.profile != WASICommand {
+		return Result{}, failure(invocation.InvalidABI, errors.New("not a raw WASI command"))
+	}
+	return p.run(ctx, input)
+}
+
+func (p *Program) run(ctx context.Context, input []byte) (Result, error) {
 	var result Result
 	ctx, cancel := context.WithTimeout(ctx, p.engine.config.InvokeTimeout)
 	defer cancel()
@@ -94,7 +102,7 @@ func (p *Program) Run(ctx context.Context, input []byte) (Result, error) {
 	if p.closed {
 		return result, failure(invocation.WorkerUnavailable, errors.New("program closed"))
 	}
-	if p.profile != WASICommand {
+	if p.profile != WASICommand && p.profile != FunctionV1 {
 		return result, failure(invocation.InvalidABI, errors.New("not a WASI command"))
 	}
 	if len(input) > MaxInputBytes {
