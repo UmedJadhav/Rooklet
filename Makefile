@@ -3,6 +3,7 @@ export GOTOOLCHAIN := local
 RACE_PACKAGES ?= 1
 
 .PHONY: toolchain fixture build test vet race verify demo lab-test lab-race lab-vet
+.PHONY: engine-demo engine-experiment
 toolchain:
 	@test "$$($(GO) env GOVERSION)" = "go$$(cat .go-version)" || (echo "Install Go $$(cat .go-version)"; exit 1)
 
@@ -30,6 +31,12 @@ verify: build test vet race
 
 demo: fixture
 	$(GO) run ./labs/hello -wasm artifacts/hello.wasm
+
+engine-demo: fixture
+	$(GO) run ./labs/engine -trials 1 -soak 20 -command-soak 10
+
+engine-experiment: fixture
+	$(GO) run ./labs/engine -trials 5 -soak 1000 -command-soak 100 -commit "$$(git rev-parse HEAD)"
 
 # Root ./... does not traverse the teaching interpreter's separate module.
 lab-test: toolchain
