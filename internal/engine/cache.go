@@ -13,6 +13,7 @@ import (
 // No disk/remote cache is loaded. Changes to capabilities or engine flags require
 // a policy revision; retained code never crosses engine instances or processes.
 type CacheKey struct {
+	Tenant               string
 	Digest               [32]byte
 	Engine, Go, OS, Arch string
 	Mode                 Mode
@@ -22,7 +23,7 @@ type CacheKey struct {
 }
 
 func (e *Engine) Key(a Artifact, p Profile) CacheKey {
-	return CacheKey{a.digest, Version, runtime.Version(), runtime.GOOS, runtime.GOARCH, e.config.Mode, p, e.config.MemoryPages, "core-v2/cancel/debug-off/capabilities-v1"}
+	return CacheKey{"", a.digest, Version, runtime.Version(), runtime.GOOS, runtime.GOARCH, e.config.Mode, p, e.config.MemoryPages, "core-v2/cancel/debug-off/capabilities-v1"}
 }
 
 type cacheEntry struct {
@@ -56,21 +57,49 @@ func (e *Engine) lookup(key CacheKey) *cacheEntry {
 	e.misses++
 	return nil
 }
-func (e *Engine) reserve(size int) error {
+
+// warmLookup never queues behind compilation. The mutex pins the entry before
+// eviction can close it; admission already bounds the number of callers.
+func (e *Engine) warmLookup(key CacheKey) *cacheEntry {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if size > e.config.CacheArtifactBytes {
+	c := e.cache[key]
+	if c != nil {
+		e.hits++
+		e.sequence++
+		c.used = e.sequence
+		c.refs++
+	}
+	return c
+}
+func (e *Engine) reserve(size int, tenant string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	budget := e.config.CacheArtifactBytes
+	if len(e.config.TenantCacheBytes) > 0 {
+		budget = e.config.TenantCacheBytes[tenant]
+	}
+	if size > budget {
 		return failure(invocation.QuotaRejected, errors.New("artifact exceeds retained byte budget"))
 	}
-	for len(e.cache) >= e.config.CacheEntries || e.cacheBytes > e.config.CacheArtifactBytes-size {
+	tenantBytes := 0
+	for _, entry := range e.cache {
+		if entry.key.Tenant == tenant {
+			tenantBytes += entry.artifact.Size()
+		}
+	}
+	for len(e.cache) >= e.config.CacheEntries || e.cacheBytes > e.config.CacheArtifactBytes-size || tenantBytes > budget-size {
 		var oldest *cacheEntry
 		for _, entry := range e.cache {
-			if entry.refs == 0 && (oldest == nil || entry.used < oldest.used) {
+			if entry.refs == 0 && (len(e.config.TenantCacheBytes) == 0 || entry.key.Tenant == tenant) && (oldest == nil || entry.used < oldest.used) {
 				oldest = entry
 			}
 		}
 		if oldest == nil {
 			return failure(invocation.WorkerUnavailable, errors.New("cache capacity pinned"))
+		}
+		if oldest.key.Tenant == tenant {
+			tenantBytes -= oldest.artifact.Size()
 		}
 		if err := e.evict(oldest); err != nil {
 			return failure(invocation.PlatformError, err)
@@ -127,3 +156,117 @@ func (e *Engine) Stats() Stats {
 	return Stats{e.active, e.instances, e.cacheBytes, len(e.cache), e.hits, e.misses, e.evictions}
 }
 func (e *Engine) instance(delta int) { e.mu.Lock(); e.instances += delta; e.mu.Unlock() }
+
+// CachedProgram acquires the same bounded cache lease as Compile, without
+// retaining or copying source bytes. A miss is pre-execution and consumes no
+// admission slot after return. The caller must close a returned Program.
+func (e *Engine) CachedProgram(ctx context.Context, digest [32]byte, profile Profile) (*Program, bool, error) {
+	if profile != Pure && profile != WASICommand && profile != FunctionV1 {
+		return nil, false, failure(invocation.InvalidABI, errors.New("unsupported profile"))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, contextFailure(err)
+	}
+	if err := e.admit(); err != nil {
+		return nil, false, err
+	}
+	leased := false
+	defer func() {
+		if !leased {
+			e.release()
+		}
+	}()
+	ctx, cancel := context.WithTimeout(ctx, e.config.CompileTimeout)
+	defer cancel()
+	select {
+	case e.compileGate <- struct{}{}:
+		defer func() { <-e.compileGate }()
+	case <-ctx.Done():
+		return nil, false, contextFailure(ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, contextFailure(err)
+	}
+	entry := e.lookup(e.Key(Artifact{digest: digest}, profile))
+	if entry == nil {
+		return nil, false, nil
+	}
+	leased = true
+	return e.program(entry), true, nil
+}
+
+// Prefetch compiles a deployment artifact without instantiating or executing it.
+// It uses exactly the normal admission, byte partition and lease ownership. It
+// creates no background work; cancellation/failure returns to the deployer.
+func (e *Engine) Prefetch(ctx context.Context, tenant string, a Artifact, p Profile) (Timings, error) {
+	program, timing, err := e.CompileTenant(ctx, tenant, a, p)
+	if program != nil {
+		err = errors.Join(err, program.Close())
+	}
+	return timing, err
+}
+
+// At most MaxConcurrent flights/waiters exist because admission precedes this
+// table. Successful results hold one extra reference until every joined waiter
+// has acquired its own lease or cancelled. Errors are shared too.
+type compileFlight struct {
+	done     chan struct{}
+	waiters  int
+	entry    *cacheEntry
+	err      error
+	finished bool
+}
+
+func (e *Engine) joinCompile(ctx context.Context, key CacheKey) (bool, *cacheEntry, error) {
+	e.mu.Lock()
+	f := e.flights[key]
+	if f == nil {
+		e.flights[key] = &compileFlight{done: make(chan struct{})}
+		e.mu.Unlock()
+		return true, nil, nil
+	}
+	f.waiters++
+	e.mu.Unlock()
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var entry *cacheEntry
+	err := ctx.Err()
+	if err != nil {
+		err = contextFailure(err)
+	} else {
+		err = f.err
+		entry = f.entry
+		if entry != nil {
+			entry.refs++
+			e.hits++
+		}
+	}
+	f.waiters--
+	if f.finished && f.waiters == 0 {
+		if f.entry != nil {
+			f.entry.refs--
+		}
+		delete(e.flights, key)
+	}
+	return false, entry, err
+}
+func (e *Engine) finishCompile(key CacheKey, p *Program, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f := e.flights[key]
+	f.err = err
+	f.finished = true
+	if p != nil {
+		f.entry = p.entry
+	}
+	if f.waiters == 0 {
+		delete(e.flights, key)
+	} else if f.entry != nil {
+		f.entry.refs++
+	}
+	close(f.done)
+}

@@ -313,3 +313,79 @@ func TestABIFailureAndCompileBudgetReleaseCache(t *testing.T) {
 	}
 	p.Close()
 }
+
+func TestCachedProgramLeaseEvictionAndIsolation(t *testing.T) {
+	c := DefaultConfig()
+	c.Mode = Interpreter
+	c.CacheEntries = 1
+	c.MaxConcurrent = 1
+	a := artifact(t, "testdata/behavior.wasm")
+	c.CacheArtifactBytes = a.Size()
+	e, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close(context.Background())
+	miss := func(engine *Engine, profile Profile) {
+		t.Helper()
+		p, hit, err := engine.CachedProgram(context.Background(), a.digest, profile)
+		if err != nil || hit || p != nil || engine.Stats().ActivePrograms != 0 {
+			t.Fatal("bad miss", hit, err)
+		}
+	}
+	miss(e, Pure)
+	p, _, err := e.Compile(context.Background(), a, Pure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	p, hit, err := e.CachedProgram(context.Background(), a.digest, Pure)
+	if err != nil || !hit {
+		t.Fatal(hit, err)
+	}
+	if err = e.TrimCache(); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.Stats(); s.Entries != 1 || s.ArtifactBytes != a.Size() || s.ActivePrograms != 1 {
+		t.Fatal("lease/storage", s)
+	}
+	if _, _, err = e.CachedProgram(context.Background(), a.digest, Pure); err == nil {
+		t.Fatal("admission bypass")
+	}
+	p.Close()
+	miss(e, WASICommand)
+	other, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(context.Background())
+	miss(other, Pure)
+	if err = e.TrimCache(); err != nil {
+		t.Fatal(err)
+	}
+	miss(e, Pure)
+	if s := e.Stats(); s.Entries != 0 || s.ArtifactBytes != 0 {
+		t.Fatal(s)
+	}
+	// Registering another artifact must use the same one-entry/byte budget.
+	p, _, err = e.Compile(context.Background(), a, Pure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	b, err := NewArtifact([]byte{0, 97, 115, 109, 1, 0, 0, 0}, 10<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _, err = e.Compile(context.Background(), b, Pure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	miss(e, Pure)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err = e.CachedProgram(ctx, b.digest, Pure); err == nil {
+		t.Fatal("cancelled lease")
+	}
+}

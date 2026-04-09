@@ -43,6 +43,9 @@ type Config struct {
 	InvokeTimeout      time.Duration
 	CacheArtifactBytes int
 	CacheEntries       int
+	// TenantCacheBytes enables fixed per-tenant partitions; caller identity must be authorized.
+	TenantCacheBytes   map[string]int
+	SerializeCacheHits bool // measurement baseline: include compiler gate on warm lookup
 }
 
 func DefaultConfig() Config {
@@ -57,6 +60,19 @@ func (c Config) validate() error {
 	}
 	if c.MemoryPages == 0 || c.MemoryPages > 65536 || c.MaxArtifactBytes < 8 || c.MaxArtifactBytes > 10<<20 || c.MaxConcurrent < 1 || c.MaxConcurrent > 128 || c.CompileTimeout <= 0 || c.InvokeTimeout <= 0 || c.CacheArtifactBytes < 8 || c.CacheArtifactBytes > 1<<30 || c.CacheEntries < 1 || c.CacheEntries > 1024 {
 		return fmt.Errorf("invalid engine limits")
+	}
+	total := 0
+	if len(c.TenantCacheBytes) > 64 {
+		return fmt.Errorf("too many cache tenants")
+	}
+	for tenant, budget := range c.TenantCacheBytes {
+		if tenant == "" || len(tenant) > 128 || budget < 8 || budget > c.CacheArtifactBytes {
+			return fmt.Errorf("invalid tenant cache budget")
+		}
+		total += budget
+	}
+	if total > c.CacheArtifactBytes {
+		return fmt.Errorf("tenant budgets exceed total")
 	}
 	return nil
 }
@@ -78,11 +94,12 @@ func (a Artifact) Digest() string { return fmt.Sprintf("%x", a.digest) }
 func (a Artifact) Size() int      { return len(a.data) }
 
 type Timings struct {
-	CacheHit    bool          `json:"cache_hit"`
-	CompileWait time.Duration `json:"compile_wait_ns"`
-	Compile     time.Duration `json:"compile_ns"`
-	Instantiate time.Duration `json:"instantiate_ns"`
-	Execute     time.Duration `json:"execute_ns"`
+	CacheHit         bool          `json:"cache_hit"`
+	CompileWait      time.Duration `json:"compile_wait_ns"`
+	Compile          time.Duration `json:"compile_ns"`
+	Instantiate      time.Duration `json:"instantiate_ns"`
+	Execute          time.Duration `json:"execute_ns"`
+	GuestMemoryBytes uint64        `json:"guest_memory_bytes"`
 }
 type Result struct {
 	Stdout  []byte
@@ -102,6 +119,7 @@ type Engine struct {
 	active                  int
 	drained                 chan struct{}
 	cache                   map[CacheKey]*cacheEntry
+	flights                 map[CacheKey]*compileFlight
 	cacheBytes              int
 	sequence                uint64
 	hits, misses, evictions uint64
@@ -114,7 +132,12 @@ func New(c Config) (*Engine, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	return &Engine{config: c, slots: make(chan struct{}, c.MaxConcurrent), compileGate: make(chan struct{}, 1), drained: make(chan struct{}), cache: make(map[CacheKey]*cacheEntry)}, nil
+	budgets := make(map[string]int, len(c.TenantCacheBytes))
+	for k, v := range c.TenantCacheBytes {
+		budgets[k] = v
+	}
+	c.TenantCacheBytes = budgets
+	return &Engine{config: c, slots: make(chan struct{}, c.MaxConcurrent), compileGate: make(chan struct{}, 1), drained: make(chan struct{}), cache: make(map[CacheKey]*cacheEntry), flights: make(map[CacheKey]*compileFlight)}, nil
 }
 func (e *Engine) admit() error {
 	e.mu.Lock()
@@ -190,7 +213,13 @@ type Program struct {
 }
 
 func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Program, Timings, error) {
-	var timing Timings
+	return e.CompileTenant(ctx, "", a, profile)
+}
+
+func (e *Engine) CompileTenant(ctx context.Context, tenant string, a Artifact, profile Profile) (program *Program, timing Timings, err error) {
+	if len(tenant) > 128 || len(e.config.TenantCacheBytes) > 0 && e.config.TenantCacheBytes[tenant] == 0 {
+		return nil, timing, failure(invocation.QuotaRejected, errors.New("tenant cache budget absent"))
+	}
 	if profile != Pure && profile != WASICommand && profile != FunctionV1 {
 		return nil, timing, failure(invocation.InvalidABI, errors.New("unsupported profile"))
 	}
@@ -211,6 +240,25 @@ func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Pro
 	}()
 	ctx, cancel := context.WithTimeout(ctx, e.config.CompileTimeout)
 	defer cancel()
+	key := e.Key(a, profile)
+	key.Tenant = tenant
+	if !e.config.SerializeCacheHits {
+		if cached := e.warmLookup(key); cached != nil {
+			ok = true
+			timing.CacheHit = true
+			return e.program(cached), timing, nil
+		}
+	}
+	leader, shared, sharedErr := e.joinCompile(ctx, key)
+	if !leader {
+		if sharedErr != nil {
+			return nil, timing, sharedErr
+		}
+		ok = true
+		timing.CacheHit = true
+		return e.program(shared), timing, nil
+	}
+	defer func() { e.finishCompile(key, program, err) }()
 	waitStart := time.Now()
 	select {
 	case e.compileGate <- struct{}{}:
@@ -222,13 +270,12 @@ func (e *Engine) Compile(ctx context.Context, a Artifact, profile Profile) (*Pro
 	if err := ctx.Err(); err != nil {
 		return nil, timing, contextFailure(err)
 	}
-	key := e.Key(a, profile)
 	if cached := e.lookup(key); cached != nil {
 		ok = true
 		timing.CacheHit = true
 		return e.program(cached), timing, nil
 	}
-	if err := e.reserve(a.Size()); err != nil {
+	if err := e.reserve(a.Size(), tenant); err != nil {
 		return nil, timing, err
 	}
 	reserved := true
