@@ -6,7 +6,9 @@ import (
 	"errors"
 	"github.com/tetratelabs/wazero/api"
 	"io"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/tetratelabs/wazero"
@@ -89,6 +91,12 @@ func (p *Program) Run(ctx context.Context, input []byte) (Result, error) {
 }
 
 func (p *Program) run(ctx context.Context, input []byte) (Result, error) {
+	return p.runEnvironment(ctx, input, nil)
+}
+
+var environmentName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+func (p *Program) runEnvironment(ctx context.Context, input []byte, environment map[string]string) (Result, error) {
 	var result Result
 	ctx, cancel := context.WithTimeout(ctx, p.engine.config.InvokeTimeout)
 	defer cancel()
@@ -122,6 +130,17 @@ func (p *Program) run(ctx context.Context, input []byte) (Result, error) {
 		case <-ctx.Done():
 		}
 	})
+	if len(environment) > 32 {
+		return result, failure(invocation.QuotaRejected, errors.New("environment count"))
+	}
+	total := 0
+	for key, value := range environment {
+		total += len(key) + len(value)
+		if !environmentName.MatchString(key) || strings.ContainsRune(value, 0) || total > 4096 {
+			return result, failure(invocation.QuotaRejected, errors.New("environment limit"))
+		}
+		config = config.WithEnv(key, value)
+	}
 	p.engine.instance(1)
 	defer p.engine.instance(-1)
 	start := time.Now()
@@ -133,9 +152,15 @@ func (p *Program) run(ctx context.Context, input []byte) (Result, error) {
 	if err != nil {
 		return result, executionFailure(ctx, err)
 	}
+	if mem := mod.Memory(); mem != nil {
+		result.Timings.GuestMemoryBytes = uint64(mem.Size())
+	}
 	start = time.Now()
 	_, err = mod.ExportedFunction("_start").Call(ctx)
 	result.Timings.Execute = time.Since(start)
+	if mem := mod.Memory(); mem != nil {
+		result.Timings.GuestMemoryBytes = max(result.Timings.GuestMemoryBytes, uint64(mem.Size()))
+	}
 	// proc_exit(0) is successful command termination, including module closure.
 	var exit *sys.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 0 {

@@ -21,6 +21,12 @@ type FunctionResult struct {
 // must establish invocation identity; correlation is not authentication. Caller
 // slices must remain unchanged until this call returns. No retries are performed.
 func (p *Program) Invoke(ctx context.Context, request abi.Request) (FunctionResult, error) {
+	return p.InvokeEnvironment(ctx, request, nil)
+}
+
+// InvokeEnvironment accepts only host-approved immutable configuration/secret
+// versions. The caller must authorize this map; it never comes from HTTP input.
+func (p *Program) InvokeEnvironment(ctx context.Context, request abi.Request, environment map[string]string) (FunctionResult, error) {
 	if p.profile != FunctionV1 {
 		return FunctionResult{}, failure(invocation.InvalidABI, abi.ErrUnsupported)
 	}
@@ -43,7 +49,7 @@ func (p *Program) Invoke(ctx context.Context, request abi.Request) (FunctionResu
 	if err != nil {
 		return FunctionResult{}, frameFailure(err)
 	}
-	result, err := p.run(ctx, input)
+	result, err := p.runEnvironment(ctx, input, environment)
 	if err != nil {
 		return FunctionResult{}, err
 	}
