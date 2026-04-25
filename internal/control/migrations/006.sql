@@ -1,0 +1,5 @@
+-- Endpoint residency is immutable after first routing activation.
+CREATE TABLE regional_policy(tenant TEXT NOT NULL,project TEXT NOT NULL,endpoint TEXT NOT NULL,home TEXT NOT NULL,failover TEXT NOT NULL,PRIMARY KEY(tenant,project,endpoint),FOREIGN KEY(tenant,project,endpoint) REFERENCES endpoints(tenant,project,id));
+CREATE TABLE regional_readiness(tenant TEXT NOT NULL,project TEXT NOT NULL,release TEXT NOT NULL,region TEXT NOT NULL,state TEXT NOT NULL,expires INTEGER NOT NULL,failure TEXT NOT NULL,PRIMARY KEY(tenant,project,release,region),FOREIGN KEY(tenant,project,release) REFERENCES releases(tenant,project,id));
+CREATE TABLE regional_rollout(tenant TEXT NOT NULL,project TEXT NOT NULL,endpoint TEXT NOT NULL,stable TEXT NOT NULL,candidate TEXT NOT NULL,percent INTEGER NOT NULL,PRIMARY KEY(tenant,project,endpoint),FOREIGN KEY(tenant,project,endpoint) REFERENCES endpoints(tenant,project,id));
+CREATE TABLE regional_failures(tenant TEXT NOT NULL,project TEXT NOT NULL,endpoint TEXT NOT NULL,generation INTEGER NOT NULL,consecutive INTEGER NOT NULL,PRIMARY KEY(tenant,project,endpoint));
