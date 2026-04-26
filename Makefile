@@ -5,6 +5,7 @@ RACE_PACKAGES ?= 1
 .PHONY: toolchain fixture build test vet race verify demo lab-test lab-race lab-vet
 .PHONY: engine-demo engine-experiment
 .PHONY: gateway-demo gateway-experiment
+.PHONY: abi-demo abi-fuzz
 toolchain:
 	@test "$$($(GO) env GOVERSION)" = "go$$(cat .go-version)" || (echo "Install Go $$(cat .go-version)"; exit 1)
 
@@ -39,6 +40,14 @@ engine-demo: fixture
 
 engine-experiment: fixture
 	$(GO) run ./labs/engine -trials 5 -soak 1000 -command-soak 100 -commit "$$(git rev-parse HEAD)"
+
+# Phase 3: original protocol failure lab plus production ABI round-trip.
+abi-demo: fixture
+	$(GO) run ./labs/legacy-abi
+	$(GO) run ./labs/function
+
+abi-fuzz: toolchain
+	$(GO) test ./abi -run '^$$' -fuzz '^FuzzFrames$$' -fuzztime 5s -parallel 2
 
 gateway-demo: fixture
 	$(GO) run ./labs/gateway
