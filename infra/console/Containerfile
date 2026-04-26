@@ -1,0 +1,6 @@
+FROM scratch
+COPY --chmod=0555 console /console
+USER 65532:65532
+EXPOSE 4173
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/console", "-health"]
+ENTRYPOINT ["/console", "-listen", "0.0.0.0:4173"]
