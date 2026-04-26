@@ -17,6 +17,7 @@ fixture: toolchain
 	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/hello.wasm ./labs/fixtures/hello
 	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/engine.wasm ./labs/fixtures/engine
 	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/function.wasm ./labs/fixtures/function
+	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/performance.wasm ./labs/fixtures/performance
 	GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -o artifacts/model.wasm ./labs/fixtures/model
 
 test: fixture lab-test
