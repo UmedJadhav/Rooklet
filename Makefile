@@ -56,6 +56,14 @@ gateway-demo: fixture
 gateway-experiment: fixture
 	$(GO) run ./labs/gateway -trials 5 -commit "$$(git rev-parse HEAD)"
 
+# Phase 5: metadata/object checks run locally; hard validator evidence needs Linux.
+.PHONY: control-test control-linux
+control-test:
+	$(GO) test -race ./internal/control ./internal/blob ./internal/validator
+
+control-linux: fixture
+	./scripts/phase05-linux.sh
+
 # Root ./... does not traverse the teaching interpreter's separate module.
 lab-test: toolchain
 	cd labs/wasm-inspect && $(GO) test -count=1 ./...
