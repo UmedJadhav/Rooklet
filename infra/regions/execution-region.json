@@ -1,0 +1,334 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Rooklet second execution-region template. Review only; not applied or production accepted. Existing VPC, pinned runtime AMI, region secrets and secure replica object service required.",
+  "Metadata": {
+    "ABI": "function-abi-v1",
+    "Wazero": "v1.12.0",
+    "Go": "1.27.1",
+    "ActorWire": 1,
+    "RegionCount": 2,
+    "ControlWrites": "single authoritative control region"
+  },
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "SubnetA": {
+      "Type": "AWS::EC2::Subnet::Id"
+    },
+    "SubnetB": {
+      "Type": "AWS::EC2::Subnet::Id"
+    },
+    "RuntimeAMI": {
+      "Type": "AWS::EC2::Image::Id",
+      "Description": "Reviewed Linux arm64 image containing the exact manifest-pinned Rooklet runtime and region-bootstrap.sh; no mutable latest image."
+    },
+    "RuntimeSHA256": {
+      "Type": "String",
+      "AllowedPattern": "[a-f0-9]{64}",
+      "Description": "SHA256 of /opt/rooklet/runtime.tar baked into RuntimeAMI; identical in both region stacks."
+    },
+    "InstanceProfile": {
+      "Type": "String",
+      "Description": "Pre-reviewed profile allowing only this region configuration secret and telemetry; no metadata-write authority."
+    },
+    "ConfigSecretPrefix": {
+      "Type": "String",
+      "AllowedPattern": "[a-zA-Z0-9/_-]+",
+      "Description": "Existing regional secret namespace containing gateway, worker-a and worker-b configuration. No mock tokens."
+    },
+    "OperatorCIDR": {
+      "Type": "String",
+      "Description": "Explicit approved ingress CIDR; no default world access."
+    },
+    "ControlCIDR": {
+      "Type": "String",
+      "Description": "Approved control-region CIDR for mTLS deployment probes."
+    }
+  },
+  "Resources": {
+    "GatewaySG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "TLS gateway; customer and operator ingress",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": {
+              "Ref": "OperatorCIDR"
+            }
+          }
+        ]
+      }
+    },
+    "WorkerSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "mTLS actor transport only",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8443,
+            "ToPort": 8443,
+            "SourceSecurityGroupId": {
+              "Ref": "GatewaySG"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8443,
+            "ToPort": 8443,
+            "CidrIp": {
+              "Ref": "ControlCIDR"
+            }
+          }
+        ]
+      }
+    },
+    "Gateway": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "RuntimeAMI"
+        },
+        "InstanceType": "t4g.medium",
+        "SubnetId": {
+          "Ref": "SubnetA"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "GatewaySG"
+          }
+        ],
+        "IamInstanceProfile": {
+          "Ref": "InstanceProfile"
+        },
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpEndpoint": "enabled"
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/xvda",
+            "Ebs": {
+              "Encrypted": true,
+              "VolumeSize": 30,
+              "VolumeType": "gp3",
+              "DeleteOnTermination": false
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#!/bin/sh\nset -eu\ncd /opt/rooklet\nprintf '%s  runtime.tar\\n' '${RuntimeSHA256}' | sha256sum -c -\nexec /opt/rooklet/region-bootstrap.sh gateway '${ConfigSecretPrefix}/gateway' '${AWS::Region}'\n"
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Application",
+            "Value": "rooklet"
+          },
+          {
+            "Key": "RegionRole",
+            "Value": "gateway"
+          }
+        ]
+      }
+    },
+    "WorkerA": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "RuntimeAMI"
+        },
+        "InstanceType": "t4g.medium",
+        "SubnetId": {
+          "Ref": "SubnetA"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "WorkerSG"
+          }
+        ],
+        "IamInstanceProfile": {
+          "Ref": "InstanceProfile"
+        },
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpEndpoint": "enabled"
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/xvda",
+            "Ebs": {
+              "Encrypted": true,
+              "VolumeSize": 30,
+              "VolumeType": "gp3",
+              "DeleteOnTermination": false
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#!/bin/sh\nset -eu\ncd /opt/rooklet\nprintf '%s  runtime.tar\\n' '${RuntimeSHA256}' | sha256sum -c -\nexec /opt/rooklet/region-bootstrap.sh worker-a '${ConfigSecretPrefix}/worker-a' '${AWS::Region}'\n"
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Application",
+            "Value": "rooklet"
+          },
+          {
+            "Key": "RegionRole",
+            "Value": "worker-a"
+          }
+        ]
+      }
+    },
+    "WorkerB": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "RuntimeAMI"
+        },
+        "InstanceType": "t4g.medium",
+        "SubnetId": {
+          "Ref": "SubnetB"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "WorkerSG"
+          }
+        ],
+        "IamInstanceProfile": {
+          "Ref": "InstanceProfile"
+        },
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpEndpoint": "enabled"
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/xvda",
+            "Ebs": {
+              "Encrypted": true,
+              "VolumeSize": 30,
+              "VolumeType": "gp3",
+              "DeleteOnTermination": false
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#!/bin/sh\nset -eu\ncd /opt/rooklet\nprintf '%s  runtime.tar\\n' '${RuntimeSHA256}' | sha256sum -c -\nexec /opt/rooklet/region-bootstrap.sh worker-b '${ConfigSecretPrefix}/worker-b' '${AWS::Region}'\n"
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Application",
+            "Value": "rooklet"
+          },
+          {
+            "Key": "RegionRole",
+            "Value": "worker-b"
+          }
+        ]
+      }
+    },
+    "LoadBalancer": {
+      "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "Properties": {
+        "Type": "network",
+        "Scheme": "internal",
+        "Subnets": [
+          {
+            "Ref": "SubnetA"
+          },
+          {
+            "Ref": "SubnetB"
+          }
+        ]
+      }
+    },
+    "Targets": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Port": 443,
+        "Protocol": "TCP",
+        "HealthCheckProtocol": "TCP",
+        "HealthCheckIntervalSeconds": 10,
+        "HealthyThresholdCount": 3,
+        "UnhealthyThresholdCount": 3,
+        "Targets": [
+          {
+            "Id": {
+              "Ref": "Gateway"
+            },
+            "Port": 443
+          }
+        ],
+        "TargetGroupAttributes": [
+          {
+            "Key": "deregistration_delay.timeout_seconds",
+            "Value": "10"
+          }
+        ]
+      }
+    },
+    "Listener": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "LoadBalancer"
+        },
+        "Port": 443,
+        "Protocol": "TCP",
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "Targets"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "GatewayDNS": {
+      "Value": {
+        "Fn::GetAtt": [
+          "LoadBalancer",
+          "DNSName"
+        ]
+      }
+    },
+    "WorkerAAddress": {
+      "Value": {
+        "Fn::GetAtt": [
+          "WorkerA",
+          "PrivateIp"
+        ]
+      }
+    },
+    "WorkerBAddress": {
+      "Value": {
+        "Fn::GetAtt": [
+          "WorkerB",
+          "PrivateIp"
+        ]
+      }
+    }
+  }
+}
