@@ -1,0 +1,55 @@
+/* Shared theme and spacing primitives. Component layouts consume these in both modes. */
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --page-gutter: var(--space-8);
+  --section-gap: var(--space-6);
+  --card-padding: var(--space-6);
+  --control-height: 44px;
+  --metric-size: 28px;
+  --metric-height: 112px;
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --surface: #fff;
+  --surface-alt: #eef4fc;
+  --surface-field: #fbfcff;
+  --text-strong: #203350;
+  --text-muted: #536582;
+  --border: #c7d5e7;
+  --chart-blue: #2563ad;
+  --accent: #ba550f;
+  --surface-shadow: 0 2px 8px #17375808;
+}
+:root[data-theme="dark"] {
+  --surface: #15243a;
+  --surface-alt: #1c3351;
+  --surface-field: #101e33;
+  --text-strong: #e1ebfc;
+  --text-muted: #b2c6e3;
+  --border: #415a7c;
+  --chart-blue: #92baff;
+  --accent: #ffb56e;
+  --surface-shadow: 0 2px 8px #00000018;
+}
+@media (max-width: 1100px) {
+  :root {
+    --page-gutter: var(--space-6);
+    --card-padding: var(--space-5);
+    --section-gap: var(--space-5);
+  }
+}
+@media (max-width: 760px) {
+  :root {
+    --page-gutter: var(--space-4);
+    --metric-size: 20px;
+    --metric-height: 96px;
+    --card-padding: var(--space-4);
+    --section-gap: var(--space-4);
+  }
+}

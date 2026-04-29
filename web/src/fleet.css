@@ -1,0 +1,328 @@
+.fleet {
+  --fleet-bg: var(--surface);
+  --fleet-surface: var(--surface-alt);
+  --fleet-ink: var(--text-strong);
+  --fleet-muted: var(--text-muted);
+  --fleet-line: var(--border);
+  --fleet-blue: var(--chart-blue);
+  --fleet-orange: var(--accent);
+}
+.fleet-clock {
+  display: flex;
+
+  align-items: center;
+  flex-wrap: wrap;
+
+  background: var(--fleet-surface);
+  border: 1px solid var(--fleet-line);
+
+  color: var(--fleet-ink);
+}
+.fleet-clock > div {
+  flex: 1;
+  min-width: 190px;
+}
+.fleet-clock strong {
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+.fleet-clock span {
+  display: block;
+  font-size: 13px;
+}
+.fleet-clock label {
+  max-width: 165px;
+}
+.fleet-disclaimer {
+  color: var(--fleet-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.fleet-filters {
+  display: flex;
+  flex-wrap: wrap;
+
+  align-items: end;
+}
+.fleet-filters label {
+  flex: 1;
+  min-width: 150px;
+}
+.fleet-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+}
+.fleet-kpis > div {
+  background: var(--fleet-bg);
+  border: 1px solid var(--fleet-line);
+}
+.fleet-kpis span {
+  display: block;
+  color: var(--fleet-muted);
+  font-size: 12px;
+  text-transform: capitalize;
+}
+.fleet-kpis strong {
+  display: block;
+  font-size: 25px;
+  margin-top: 10px;
+  color: var(--fleet-ink);
+}
+.fleet-kpis small {
+  font-size: 12px;
+  margin-left: 5px;
+}
+.fleet-chart {
+  background: var(--fleet-bg);
+  border: 1px solid var(--fleet-line);
+
+  color: var(--fleet-ink);
+}
+.chart-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.chart-heading h3 {
+  margin: 0;
+}
+.chart-heading span {
+  font-size: 13px;
+}
+.chart-selection {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 16px;
+  padding: 12px;
+  border: 1px solid var(--fleet-line);
+  border-radius: 8px;
+  background: var(--fleet-surface);
+  font-variant-numeric: tabular-nums;
+}
+.chart-selection > strong {
+  color: var(--fleet-ink);
+}
+.chart-selection > span,
+.chart-selection > strong {
+  font-variant-numeric: tabular-nums;
+}
+.chart-selection > span {
+  display: block;
+}
+.chart-selection .muted,
+.chart-incident-context {
+  grid-column: 1 / -1;
+}
+.chart-incident-context {
+  margin: 4px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--fleet-line);
+}
+.fleet-chart svg {
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+  display: block;
+  margin-top: 18px;
+  overflow: visible;
+}
+.fleet-chart svg text {
+  font-size: 11px;
+  fill: var(--fleet-muted);
+}
+.chart-grid {
+  stroke: var(--fleet-line);
+  stroke-dasharray: 3 5;
+}
+.chart-cursor {
+  stroke: var(--fleet-orange);
+  stroke-dasharray: 3 4;
+  stroke-width: 1.5;
+}
+.chart-line {
+  fill: none;
+  stroke: var(--fleet-blue);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.chart-point {
+  fill: var(--fleet-orange);
+  stroke: var(--fleet-bg);
+  stroke-width: 2;
+}
+.fleet input[type="range"] {
+  padding: 0;
+  min-height: 26px;
+  accent-color: var(--fleet-blue);
+}
+.fleet-topology {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+}
+.site-map {
+  position: relative;
+  min-height: 470px;
+  background: radial-gradient(ellipse, var(--fleet-surface), var(--fleet-bg));
+  border: 1px solid var(--fleet-line);
+  border-radius: 12px;
+}
+.site-map svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  stroke: var(--fleet-line);
+  stroke-width: 0.45;
+  stroke-dasharray: 1 1;
+}
+.site-map button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-size: 12px;
+  padding: 9px 12px;
+  background: var(--fleet-bg);
+  color: var(--fleet-ink);
+  border: 1px solid var(--fleet-line);
+  box-shadow: 0 3px 10px #10264415;
+}
+.site-map button:hover {
+  transform: translate(-50%, -50%);
+}
+.site-map button.selected {
+  border: 2px solid var(--fleet-orange);
+}
+.site-map button small {
+  display: block;
+  font-size: 10px;
+  margin-top: 5px;
+}
+.fleet-table {
+  max-height: 340px;
+  overflow: auto;
+}
+.incident-list article {
+  display: flex;
+
+  align-items: center;
+  justify-content: space-between;
+
+  border-top: 1px solid var(--fleet-line);
+}
+.incident-list p {
+  font-size: 12px;
+  margin-bottom: 0;
+}
+.incident-list article.selected {
+  background: var(--fleet-surface);
+}
+.incident-inspect {
+  margin-top: 8px;
+}
+.incident-list .actions {
+  flex-wrap: wrap;
+}
+.fleet-samples {
+  border: 1px solid var(--fleet-line);
+}
+.fleet summary {
+  cursor: pointer;
+  color: var(--fleet-ink);
+}
+.score-bins {
+  height: 120px;
+  display: flex;
+
+  align-items: end;
+}
+.score-bins > div {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+}
+.score-bins span {
+  display: block;
+  width: 100%;
+  background: var(--fleet-blue);
+  border-radius: 5px 5px 0 0;
+}
+.score-bins small {
+  margin-top: 5px;
+}
+.lab-divider {
+  border-top: 2px solid var(--fleet-line);
+}
+@media (max-width: 1000px) {
+  .fleet-topology {
+    grid-template-columns: 1fr;
+  }
+  .site-map {
+    max-width: 600px;
+    width: 100%;
+    min-height: 440px;
+  }
+  .incident-list article {
+    align-items: start;
+    flex-direction: column;
+  }
+}
+@media (max-width: 600px) {
+  .fleet-clock > div {
+    width: 100%;
+  }
+  .fleet-clock label {
+    max-width: none;
+    flex: 1;
+  }
+  .fleet-kpis {
+    grid-template-columns: 1fr 1fr;
+  }
+  .fleet-kpis strong {
+    font-size: 21px;
+  }
+  .fleet-filters label {
+    min-width: 125px;
+  }
+  .site-map {
+    min-height: 390px;
+  }
+  .site-map button {
+    font-size: 10px;
+    padding: 8px;
+  }
+  .site-map button small {
+    font-size: 8px;
+  }
+  .fleet-chart svg text {
+    font-size: 12px;
+  }
+  .fleet-filters button {
+    flex: 1;
+  }
+}
+
+.fleet-clock label {
+  min-width: 145px;
+}
+.chart-scale {
+  font-size: 12px;
+  color: var(--fleet-muted);
+}
+.chart-time-labels {
+  display: none;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--fleet-muted);
+  margin-bottom: 14px;
+}
+@media (max-width: 600px) {
+  .fleet-clock label {
+    flex-basis: 100%;
+  }
+  .chart-axis-label {
+    display: none;
+  }
+  .chart-time-labels {
+    display: flex;
+  }
+}
