@@ -1,8 +1,11 @@
 import {
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type PointerEvent,
+  type MouseEvent,
 } from "react";
 import { Walkthrough } from "./demo";
 import {
@@ -82,6 +85,7 @@ function Chart({
   selectedTick,
   selectedIncident,
   onSelectSample,
+  chartRef,
 }: {
   state: Snapshot;
   region: string;
@@ -92,6 +96,7 @@ function Chart({
   selectedTick: number | null;
   selectedIncident: Snapshot["incidents"][number] | null;
   onSelectSample: (tick: number) => void;
+  chartRef: React.RefObject<HTMLElement | null>;
 }) {
   const anchorIndex =
     anchorTick === null
@@ -133,6 +138,8 @@ function Chart({
       : points.findIndex((sample) => sample.tick === selectedTick);
   const index = requestedIndex < 0 ? points.length - 1 : requestedIndex;
   const selected = points[index];
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const hovered = hoverIndex === null ? null : points[hoverIndex];
   const max = Math.max(1, ...points.map((p) => p.value ?? 0)) * 1.12;
   const unit =
     metric === "rps"
@@ -158,8 +165,26 @@ function Chart({
     } else segment += (segment ? " L" : "M") + coords(i, p.value);
   });
   if (segment) paths.push(segment);
+  const indexAt = (
+    event: PointerEvent<SVGSVGElement> | MouseEvent<SVGSVGElement>,
+  ) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - bounds.left) / bounds.width) * 750;
+    return Math.max(
+      0,
+      Math.min(
+        points.length - 1,
+        Math.round(((x - 40) / 670) * (points.length - 1)),
+      ),
+    );
+  };
   return (
-    <section className="fleet-chart" aria-label={labels[metric]}>
+    <section
+      className="fleet-chart"
+      aria-label={labels[metric]}
+      ref={chartRef}
+      tabIndex={-1}
+    >
       <div className="chart-heading">
         <h3>{labels[metric]}</h3>
         <span>
@@ -180,6 +205,17 @@ function Chart({
       <svg
         viewBox="0 0 750 220"
         role="img"
+        onPointerMove={(event) => {
+          if (event.pointerType === "mouse" || event.pointerType === "pen") {
+            const next = indexAt(event);
+            setHoverIndex((previous) => (previous === next ? previous : next));
+          }
+        }}
+        onPointerLeave={() => setHoverIndex(null)}
+        onClick={(event) => {
+          const sample = points[indexAt(event)];
+          if (sample) onSelectSample(sample.tick);
+        }}
         aria-label={`${labels[metric]} history. Use the sample slider or data table for precise values.`}
       >
         {[0, 0.5, 1].map((v) => (
@@ -205,6 +241,15 @@ function Chart({
             className="chart-cursor"
           />
         )}
+        {hovered && (
+          <line
+            x1={40 + (hoverIndex! / Math.max(1, points.length - 1)) * 670}
+            x2={40 + (hoverIndex! / Math.max(1, points.length - 1)) * 670}
+            y1="30"
+            y2="180"
+            className="chart-hover-cursor"
+          />
+        )}
         {paths.map((d, i) => (
           <path key={i} d={d} className="chart-line" />
         ))}
@@ -223,6 +268,24 @@ function Chart({
           {points.at(-1) ? timeLabel(points.at(-1)!.tick) : ""}
         </text>
       </svg>
+      <p
+        className="chart-hover-reading"
+        aria-hidden="true"
+        data-visible={Boolean(hovered)}
+      >
+        {hovered ? (
+          <>
+            {timeLabel(hovered.tick)} ·{" "}
+            {hovered.value === null
+              ? "Unavailable"
+              : fmt(hovered.value) + " " + unit}
+            {" · "}
+            {hovered.coverage}/{hovered.total} current series · click to select
+          </>
+        ) : (
+          "Select a sample from the chart"
+        )}
+      </p>
       <div className="chart-time-labels">
         <span>{points[0] ? timeLabel(points[0].tick) : ""}</span>
         <span>{points.at(-1) ? timeLabel(points.at(-1)!.tick) : ""}</span>
@@ -450,14 +513,15 @@ function Incidents({
           </article>
         ))}
       </div>
-      <details>
+      <details className="operator-timeline">
         <summary>
           Operator timeline ({state.events.length}/120 retained)
         </summary>
         <ol>
           {state.events.map((e, i) => (
             <li key={i}>
-              {timeLabel(e.tick)} — {e.message}
+              <time>{timeLabel(e.tick)}</time>
+              <span>{e.message}</span>
             </li>
           ))}
         </ol>
@@ -937,15 +1001,38 @@ function FleetView({
     [focusTick, setFocusTick] = useState<number | null>(null),
     [selectedTick, setSelectedTick] = useState<number | null>(null),
     [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(null);
+  const chartRef = useRef<HTMLElement>(null);
+  const pendingInspection = useRef(false);
+  useEffect(() => {
+    if (!pendingInspection.current || !chartRef.current) return;
+    pendingInspection.current = false;
+    const frame = requestAnimationFrame(() => {
+      chartRef.current?.scrollIntoView({ block: "start", behavior: "instant" });
+      chartRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [route, selectedIncidentId]);
   const selectedIncident =
     state.incidents.find((incident) => incident.id === selectedIncidentId) ??
     null;
   const selectIncident = (incident: Snapshot["incidents"][number]) => {
+    pendingInspection.current = true;
+    if (selectedIncidentId === incident.id && route !== "help") {
+      pendingInspection.current = false;
+      requestAnimationFrame(() => {
+        chartRef.current?.scrollIntoView({
+          block: "start",
+          behavior: "instant",
+        });
+        chartRef.current?.focus({ preventScroll: true });
+      });
+    }
     setSelectedIncidentId(incident.id);
     setRegion(incident.site);
     setFn(incident.fn);
     setFocusTick(incident.start);
     setSelectedTick(incident.start);
+    if (route === "help") location.hash = "#overview";
   };
   const changeRegion = (site: string) => {
     setRegion(site);
@@ -1075,6 +1162,7 @@ function FleetView({
                 </div>
               </div>
               <Chart
+                chartRef={chartRef}
                 state={state}
                 region={region}
                 fn={fn}

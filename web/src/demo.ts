@@ -13,7 +13,7 @@ export const scenarios = [
   [
     "success",
     "Ship your first function",
-    "Build → validate → preview → publish → invoke. Only connected mode executes real Wasm.",
+    "Build → validate → bind release → preview → publish → invoke. Only connected mode executes real Wasm.",
   ],
   [
     "validation",
