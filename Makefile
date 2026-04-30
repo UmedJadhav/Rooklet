@@ -5,6 +5,10 @@ export GOTOOLCHAIN := local
 # This retains race instrumentation and each test's internal concurrency.
 RACE_PACKAGES ?= 1
 
+# Product source only: local output/ may contain mixed-package review snippets.
+# The nested teaching module is verified explicitly through lab-* targets.
+PACKAGES := ./cmd/... ./internal/... ./abi/... ./sdk/... ./labs/...
+
 .PHONY: toolchain fixture build test race vet verify demo lab-test lab-race lab-vet lab-demo lab-fixtures engine-demo engine-experiment engine-fixtures
 
 toolchain:
@@ -23,13 +27,13 @@ build: toolchain
 	$(GO) build -trimpath -o bin/ ./cmd/...
 
 test: fixture lab-test
-	$(GO) test -count=1 ./...
+	$(GO) test -count=1 $(PACKAGES)
 
 race: fixture lab-race
-	$(GO) test -race -count=1 -p $(RACE_PACKAGES) ./...
+	$(GO) test -race -count=1 -p $(RACE_PACKAGES) $(PACKAGES)
 
 vet: toolchain lab-vet
-	$(GO) vet ./...
+	$(GO) vet $(PACKAGES)
 
 verify: build test vet race
 	@test -z "$$(gofmt -l cmd internal labs abi sdk)"
