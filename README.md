@@ -1,140 +1,180 @@
 # Rooklet
 
-Rooklet is a learning-led WebAssembly function platform written in Go. It combines a bounded Wazero runtime, an original actor framework, immutable releases, tenant-scoped management APIs, isolated Linux execution, and durable usage accounting. A React companion provides connected administration and a separate, resettable synthetic walkthrough.
+A from-scratch WebAssembly function platform written in Go. Rooklet combines a bounded [Wazero](https://wazero.io/) execution engine, a handwritten actor runtime, a versioned binary function ABI, immutable content-addressed releases, Linux cgroup/namespace tenant isolation, and a durable usage and billing ledger — paired with a React operational console and standalone synthetic walkthrough.
 
-Rooklet is a PoC, not a production SaaS offering. Identity, encryption-key service, and payment integrations in the local journey are explicitly simulated. Public untrusted hosting, independent security review, real cloud/provider integration, and production launch gates remain open. See [current scope](docs/POC_SCOPE.md) and [release gates](docs/release-gates.md).
+> **Scope:** Rooklet is a local-first systems engineering proof of concept, not a hosted production SaaS. In local mode, external identity, KMS, and payment providers are explicitly mocked; Wasm compilation/execution, TLS, SQLite transactions, and Linux process/cgroup isolation are real.
 
-## Features
+---
 
-- Source-built Wasm functions using a versioned HTTP ABI and Go SDK.
-- Bounded compilation/cache ownership, fresh guest instances, output limits, cancellation, and explicit failure outcomes.
-- Actors implemented here, with bounded mailboxes, supervision, generation fencing, and explicit remote failure semantics.
-- SQLite-backed metadata, immutable artifact/config/secret/release identities, publication generations, rollback, and outbox propagation.
-- Tenant/project authorization, scoped tokens, encrypted secrets, Linux cgroup/process isolation, and fail-closed validation.
-- Gateway/worker execution, regional-readiness and placement experiments, trained sensor-model inference, and shadow-only prewarming investigation.
-- Durable invocation reservations, usage reports, mock invoice/payment journeys, and offline recovery tooling.
+## Why Rooklet Exists
 
-These are implemented capabilities with different evidence levels, not production guarantees. The [architecture guide](docs/ARCHITECTURE.md) explains ownership and boundaries.
+Serverless WebAssembly platforms often blur the line between **request coordination**, **code caching**, and **OS-level isolation** — pooling mutable guest state, coupling cluster internals to the guest ABI, or reconstructing billing from best-effort logs.
 
-## Architecture
+Rooklet was built from first principles to make each boundary explicit, bounded, and verifiable:
 
-Rooklet separates **management authority**, **invocation coordination**, and **untrusted execution**. The diagram shows logical responsibilities, not one process per box: the local PoC co-locates control services, while the configured distributed path runs separate gateway and worker commands.
+| Problem | Rooklet's Approach |
+| --- | --- |
+| **Unbounded compilation & memory growth** | Compiled Wasm modules are cached behind bounded artifact-byte leases; every invocation instantiates fresh guest linear memory, globals, and I/O buffers. |
+| **Ambiguous failures & silent retries** | A handwritten actor runtime and fenced worker epochs track in-flight work. Lost replies produce explicit `unknown` outcomes rather than transparent replay. |
+| **Leaky guest contracts** | Guests speak a bounded, versioned binary frame protocol (`abi/v1.md`) over stdin/stdout with exact-EOF checks. Credentials and cluster identities never enter the guest. |
+| **Weak multi-tenant isolation** | Actors coordinate lifecycle only. Untrusted compilation (`cmd/validator`) and execution (`cmd/executor`) run inside Linux cgroups, namespaces, `chroot`, unprivileged UIDs, and seccomp filters — failing closed when kernel prerequisites are absent. |
+| **Non-atomic deployments & stale routes** | Artifacts are content-addressed (SHA-256) in a private blob store; releases immutably bind code, config, secrets, and optional model bundles; publishing uses compare-and-swap route generations and a durable outbox. |
+| **Log-derived billing** | Durable reservations and terminal outcome events in SQLite drive metering and mock invoice reconciliation — never scraped diagnostic logs. |
+
+---
+
+## High-Level Architecture
+
+Rooklet separates **management authority**, **invocation coordination**, and **Linux tenant execution**. In the local single-host PoC, control services co-locate; in the distributed path, gateways and workers run as separate authenticated processes over mTLS.
 
 ```mermaid
 flowchart TB
-    Author["Developer / operator<br/>CLI · React console"]
-    Caller["Invocation client<br/>Scoped token · deadline"]
+    Dev["Developer / Operator<br/>CLI · React Console"]
+    Client["Invocation Client<br/>Scoped Token · Deadline"]
 
-    subgraph Authority["Management and durable authority"]
-        API["HTTPS control API<br/>Tenant / project / role authorization"]
-        SQL[("SQLite authority<br/>Releases · generations<br/>Identity · outbox")]
-        Blobs[("Private blob service<br/>Digest-verified artifacts")]
-        Validate["Isolated validator<br/>Compile / ABI limits"]
-        Routes["Route consumers<br/>Generation fences<br/>Snapshots + grants"]
-        Usage[("Usage ledger<br/>Reservations · outcomes")]
+    subgraph Control["Management & Durable Authority"]
+        API["HTTPS Control API<br/>Tenant / Project / Role Auth"]
+        SQL[("SQLite Authority<br/>Releases · Generations<br/>Identity · Outbox")]
+        Blob[("Blob Store<br/>SHA-256 Immutable Objects")]
+        Val["Isolated Validator<br/>Disposable Linux Cgroup"]
+        Routes["Route Consumers<br/>Generation-Fenced Snapshots"]
+        Usage[("Usage & Billing Ledger<br/>Reservations · Outcomes")]
     end
 
-    subgraph Coordination["Invocation coordination"]
-        Local["Local invoke<br/>Pin release"]
-        Gateway["Gateway<br/>Admission · placement<br/>Attempt journal"]
-        Worker["Worker actors<br/>Epochs · generations<br/>Bounded admission"]
+    subgraph Coord["Invocation Coordination"]
+        Local["Local Invoke<br/>Release Pinning"]
+        GW["Gateway<br/>Admission · Placement<br/>Attempt Journal"]
+        Worker["Worker Actors<br/>Epochs · Bounded Mailboxes"]
     end
 
-    subgraph Isolation["Linux tenant execution boundary"]
-        Supervisor["Executor supervisor<br/>Slots · kill / reap"]
-        Sandbox["cgroups · namespaces<br/>chroot · UID drop<br/>Syscall hardening"]
-        Engine["Wazero engine<br/>Compiled cache + leases"]
-        Guest["Fresh Wasm guest<br/>ABI v1 · bounded I/O<br/>Private memory"]
+    subgraph Exec["Linux Tenant Execution Boundary"]
+        Sup["Executor Supervisor<br/>Slot Admission · Kill / Reap"]
+        Box["Linux Sandbox<br/>cgroups · namespaces · chroot<br/>UID drop · seccomp"]
+        Eng["Wazero Engine<br/>Leased Compiled Cache"]
+        Guest["Fresh Wasm Guest<br/>ABI v1 · Private Memory"]
     end
 
-    Providers["Provider adapters<br/>Identity · key service<br/>Explicit local mocks"]
-    Walkthrough["Standalone walkthrough<br/>Synthetic UI only<br/>No backend authority"]
+    Mocks["Provider Adapters<br/>Identity · KMS · Billing<br/>(Explicit Local Mocks)"]
+    Demo["Standalone Walkthrough<br/>Embedded UI · Synthetic State"]
 
-    Author -->|"Manage / publish"| API
+    Dev -->|"Deploy / Publish"| API
     API --> SQL
-    API -->|"Artifact bytes"| Blobs
-    API -->|"Finalize"| Validate
-    SQL -->|"Outbox + reconciliation"| Routes
-    Providers -.->|"Auth / keys"| API
-    Caller -->|"/v1/invoke/endpoint"| API
+    API -->|"Upload Bytes"| Blob
+    API -->|"Validate"| Val
+    SQL -->|"Outbox + Reconcile"| Routes
+    Mocks -.->|"Auth / Keys"| API
+
+    Client -->|"/v1/invoke/{endpoint}"| API
     API --> Local
-    Local -->|"Reserve / reconcile"| Usage
-    Local --> Supervisor
-    Caller -->|"Distributed /invoke"| Gateway
-    Routes -.->|"Snapshots / grants"| Gateway
-    Routes -.->|"Snapshots / grants"| Worker
-    Gateway -->|"mTLS · bounded RPC"| Worker
-    Gateway -->|"Usage via control"| Usage
-    Worker --> Supervisor
-    Supervisor --> Sandbox --> Engine --> Guest
+    Local -->|"Reserve / Reconcile"| Usage
+    Local --> Sup
+
+    Client -->|"Distributed /invoke"| GW
+    Routes -.->|"Snapshots / Grants"| GW
+    Routes -.->|"Snapshots / Grants"| Worker
+    GW -->|"mTLS · Bounded Frames"| Worker
+    GW -->|"Metering"| Usage
+    Worker --> Sup
+
+    Sup --> Box --> Eng --> Guest
 ```
 
-Solid arrows show requests, data flow, or execution containment; dotted arrows show provider/snapshot dependencies. Results return through the admitting path. The validator has its own disposable Linux isolation scope, separate from the tenant executor shown below it.
+For a deep dive into package ownership, state machines, invariants, wire protocols, and contributor reading order, see **[architecture.md](architecture.md)**.
 
-### Technical contracts
+---
 
-- **Deploy:** allocate an artifact → upload bytes → verify digest/size and isolated validation → create an immutable release binding code, configuration and secret versions → publish with an expected generation. Outbox delivery and reconciliation update consumers; stale generations cannot overwrite newer routes.
-- **Invoke:** the local control path resolves and pins a release; the remote path authenticates snapshots and worker leases/epochs before bounded actor execution. Both use the tenant executor. Cluster identities remain outside the guest ABI; only the request and permitted environment enter Wasm.
-- **Isolate:** compiled code can be cached, but guest memory, globals and I/O buffers are fresh per call. Linux resource/process boundaries enforce limits that actors and Go contexts alone cannot. Missing isolation prerequisites fail closed.
-- **Account and recover:** durable reservations and outcomes—not logs—drive usage. Lost replies can leave an explicit unknown outcome; reconnecting does not automatically replay execution or guarantee exactly-once effects. SQLite is a single control authority, not a consensus-replicated store.
-- **Keep demonstrations honest:** the standalone walkthrough is disconnected synthetic UI. Local identity, key service and payments are mocked; Wasm execution, TLS, SQLite and Linux isolation in the connected journey are real. Prewarming remains shadow-only, not learned production placement.
+## Key Capabilities
 
-For implementation ownership and source links, see [Architecture](docs/ARCHITECTURE.md), [actor contracts](internal/actor/README.md), [engine lifecycle](internal/engine/README.md), [remote protocol](internal/remote/README.md), and [ABI v1](abi/v1.md).
+- **Bounded Wasm Runtime (`internal/engine`):** Wazero v1.12.0 adapter with partitioned compiled-code leases, shared in-flight compilation, fresh per-call guest instances, strict output caps, and context cancellation.
+- **Teaching Wasm Interpreter (`labs/wasm-inspect`):** Standalone Go module implementing LEB128 decoding, typed stack validation, bounded linear memory, and differential oracle tests against Wazero.
+- **Function ABI v1 & Go SDK (`abi/`, `sdk/go/`):** Versioned binary HTTP request/response framing with hop-by-hop header filtering, exact-EOF enforcement, and a standard `net/http` guest adapter.
+- **Original Actor Runtime (`internal/actor`):** Handwritten process-local actors with bounded mailboxes, bounded waiters, PID generation fencing, supervisor restart budgets, and cooperative shutdown.
+- **Durable Control Plane & Blob Store (`internal/control`, `internal/blob`):** WAL/FULL SQLite authority with idempotent mutations, CAS release publishing, transactional outbox, and fsync-backed immutable object storage with deletion tombstones.
+- **Identity, Secrets & Linux Isolation (`internal/identity`, `internal/secrets`, `internal/sandbox`, `internal/executor`, `internal/validator`):** Live tenant/project RBAC, scoped revocable tokens, context-bound KMS/local encryption, and fail-closed Linux cgroup/namespace/seccomp isolation.
+- **Distributed Execution & Placement (`internal/gateway`, `internal/remote`, `internal/placement`, `internal/clusterapp`):** Mutual-TLS framed RPC, epoch-fenced worker leases, hard-constraint placement with retained byte debits, and snapshot-only replica proxies.
+- **ML Inference & Shadow Prewarming (`models/sensor-v1`, `internal/model`, `internal/prewarm`):** Reproducible CPU sensor classifier served inside WASI with 1e-12 Python/Wasm parity, plus an offline-evaluated shadow-only prewarm policy with no live actuator.
+- **Operational Companion UI (`web/`, `cmd/walkthrough`):** React + Vite console supporting both live HTTPS backend administration and an isolated, resettable synthetic walkthrough.
 
-## Get started
+---
 
-Use Go **1.27.1**, Make, and a C compiler for race tests:
+## Quick Start
+
+### Prerequisites
+
+- **Go `1.27.1`** (pinned in `.go-version`; `GOTOOLCHAIN=local` is enforced by `Makefile`)
+- **Make** and a **C compiler** (for `go test -race`)
+- **Node `24.19.0`** and **pnpm `11.19.0`** (only if rebuilding the React console under `web/`)
+- **Linux host or VM** with delegated cgroup v2 and namespaces (only for real Linux isolation/validator runs; unit and local gateway labs run natively on macOS and Linux)
+
+### Build, Test, and Run the Local Gateway Demo
 
 ```sh
-git clone https://github.com/UmedJadhav/roooklet.git
-cd roooklet
 go mod download
 go mod verify
 make build fixture
 make gateway-demo
 ```
 
-The repository spelling `roooklet` matches the configured Git remote; the product is **Rooklet**. The gateway lab runs real HTTP-to-Wasm round trips with trusted source-built fixtures; it is not the complete tenant-management journey.
+`make gateway-demo` builds the source-controlled Wasm fixtures into `artifacts/`, prefetches `artifacts/function.wasm`, and executes real loopback HTTP-to-Wasm invocations with bounded actor admission and shutdown retirement checks.
 
-For persistent connected administration, upload, publish, secrets and invocation with real Linux boundaries, follow [Getting started](docs/GETTING_STARTED.md) and the [local-VM runbook](docs/runbooks/phase13-local.md). A Docker setup is not required or maintained by this onboarding guide. Local tests do not establish production readiness.
-
-## Documentation
-
-| Purpose | Guide |
-| --- | --- |
-| Native development and connected local-VM journey | [Getting started](docs/GETTING_STARTED.md) |
-| Toolchains, code changes, SDK and frontend | [Developer guide](docs/DEVELOPER_GUIDE.md) |
-| Current architecture and source map | [Architecture](docs/ARCHITECTURE.md) |
-| HTTP API, auth and CLI | [API reference](docs/API_REFERENCE.md) |
-| Flags, secrets, limits and local ports | [Configuration](docs/CONFIGURATION.md) |
-| Unit, race, frontend and Linux checks | [Testing](docs/TESTING.md) |
-| Common startup and workflow failures | [Troubleshooting](docs/TROUBLESHOOTING.md) |
-| Backup, recovery and upgrades | [Operations](docs/runbooks/phase13-operations.md) |
-| Releases and public-repository checklist | [Open-source readiness](docs/OPEN_SOURCE_READINESS.md) |
-
-Start at the [documentation index](docs/README.md). Deep-dive architecture and walkthrough material is available in the [junior walkthrough](docs/JUNIOR_ENGINEER_WALKTHROUGH.md), [staff deep dive](docs/STAFF_INTERVIEW_DEEP_DIVE.md), [ABI v1](abi/v1.md), and [Go SDK](sdk/go/README.md).
-
-## Develop and contribute
-
-Use Go **1.27.1** from `.go-version`, Make, and a C compiler for race tests:
+### Run the Full Verification Suite
 
 ```sh
-go mod download
-go mod verify
 make verify
-make demo
 ```
 
-Linux isolation tests require additional delegated cgroup/executor prerequisites; a skipped test is not passing evidence of that boundary. Frontend source uses Node **24.19.0** and pnpm **11.19.0**. See [Developer guide](docs/DEVELOPER_GUIDE.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+`make verify` builds all 16 binaries under `cmd/`, compiles all 5 Wasm guest fixtures, runs root and nested (`labs/wasm-inspect`) unit tests, runs `go vet`, runs serialized `-race` tests across every package, and checks `gofmt`.
 
-Please include exact validation results in contributions and preserve attribution and verification provenance.
+### Run the Standalone Interactive Console
 
-## Support, security and roadmap
+```sh
+go run ./cmd/walkthrough
+```
 
-Use repository issues for reproducible bugs and proposals. Include revision, platform, startup command, and sanitized diagnostics. Never attach private tokens, key files, state archives, or customer payloads. Follow [SECURITY.md](SECURITY.md) for confidential disclosure. No security-response SLA or production support is promised. The [roadmap](docs/ROADMAP.md), [release process](docs/RELEASE.md), and [release gates](docs/release-gates.md) record remaining work.
+This serves the embedded React console locally with seeded synthetic scenarios and zero external credentials.
+
+### Other Useful Make Targets
+
+```sh
+make demo              # Run CLI doctor, Wasm inspect, teaching interpreter, engine, ABI, actor, and gateway demos
+make lab-demo          # Run the standalone teaching Wasm interpreter CLI demo
+make abi-demo          # Compare legacy trailer framing failures against Function ABI v1
+make abi-fuzz          # Run a 5-second fuzz pass over ABI frame encoding/decoding
+make actor-demo        # Run the bounded actor counter lifecycle demo
+make engine-demo       # Measure paired cold/warm compile & fresh-instance lifecycle stages
+```
+
+---
+
+## Repository Layout
+
+```text
+.
+├── abi/            Versioned binary Function ABI v1 specification and stdlib codec
+├── cmd/            16 executables (controlplane, gateway, worker, executor, validator,
+│                   blobstore, identityadmin, rooklet, walkthrough, benchmarks, demos)
+├── infra/          Local systemd units and regional execution bootstrap templates
+├── internal/       Core Go subsystems (actor, billing, blob, clusterapp, command,
+│                   control, demodiag, engine, executor, gateway, identity, invocation,
+│                   load, model, placement, prewarm, remote, sandbox, secrets, usage, validator)
+├── labs/           Self-contained experiments, Wasm guest fixtures, and teaching interpreter
+├── models/         Frozen sensor-v1 classifier bundle, schema, golden vectors, and model card
+├── scripts/        Linux VM runners, benchmark summarizers, PoC lifecycle & release tooling
+├── sdk/go/         Guest-side Go SDK adapting ABI v1 frames to net/http handlers
+├── web/            React + Vite operational companion and Playwright UX/accessibility tests
+├── Makefile        Pinned-toolchain build, fixture, test, vet, race, and demo targets
+└── architecture.md Deep-dive system architecture and contributor guide
+```
+
+---
+
+## Contributing & Verification
+
+1. Read **[architecture.md](architecture.md)** to understand ownership contracts, invariants, and the recommended source reading order.
+2. Keep changes scoped to the owning package and add focused unit/race tests for every invariant or failure mode you touch.
+3. If you edit frontend files in `web/`, rebuild the embedded console assets (`pnpm --dir web build`) before running Go tests, since `internal/control/console` is embedded at compile time.
+4. Run `make verify` before opening a pull request. Linux isolation changes should also be exercised on a Linux host or VM with delegated cgroups.
 
 ## License
 
-Apache License 2.0: [LICENSE](LICENSE), [NOTICE](NOTICE), and [third-party attribution](docs/THIRD_PARTY.md). Dependencies and upstream source snapshots retain their own terms. Review generated media and evidence separately before redistribution.
-
-The documentation layout follows the separation of overview, user setup, contributor setup, and operations used by [Kubernetes](https://github.com/kubernetes/kubernetes), [Prometheus](https://github.com/prometheus/prometheus), and [containerd](https://github.com/containerd/containerd). Rooklet is not a CNCF member project.
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
