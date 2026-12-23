@@ -23,6 +23,46 @@ Rooklet was built from first principles to make each boundary explicit, bounded,
 
 ---
 
+## Console UI Preview
+
+Rooklet ships with an embedded React operational console (`web/`) that works against both a live local control plane and a zero-credential standalone synthetic walkthrough (`go run ./cmd/walkthrough`).
+
+### Fleet Overview (Light & Dark)
+
+Live request rate, P95 latency, error rate, and replay controls across the synthetic bare-metal fleet, with light and dark theme support.
+
+![Rooklet Console Overview (Light)](assets/screenshots/overview-light.png)
+
+![Rooklet Console Overview (Dark)](assets/screenshots/overview-dark.png)
+
+### Functions & Immutable Releases
+
+Inspect deployed functions, active release bindings, and route generations, or create configurations and upload immutable Wasm artifacts.
+
+![Rooklet Functions and Releases](assets/screenshots/functions.png)
+
+### Regional Topology & Traffic Experiments
+
+Inspect datacenter readiness, rack/node capacity, drain controls, and canary traffic split experiments across sites.
+
+![Rooklet Regional Topology and Canary Controls](assets/screenshots/regions.png)
+
+### Durable Usage Ledger & Invoice Preview
+
+Authoritative admitted, metered, reserved, and unknown/uncharged invocation counts separated from diagnostic logs, paired with mock invoice reconciliation.
+
+![Rooklet Usage Ledger and Invoice Preview](assets/screenshots/usage.png)
+
+### Execution Activity, Models & Shadow Scheduling Policy
+
+Retained execution samples for investigating guest errors without automatic replay, alongside release-bound model telemetry and shadow-only prewarm scheduling observations.
+
+![Rooklet Execution Activity](assets/screenshots/activity.png)
+
+![Rooklet Models and Shadow Scheduling Policy](assets/screenshots/models.png)
+
+---
+
 ## High-Level Architecture
 
 Rooklet separates **management authority**, **invocation coordination**, and **Linux tenant execution**. In the local single-host PoC, control services co-locate; in the distributed path, gateways and workers run as separate authenticated processes over mTLS.
@@ -151,6 +191,7 @@ make engine-demo       # Measure paired cold/warm compile & fresh-instance lifec
 ```text
 .
 ├── abi/            Versioned binary Function ABI v1 specification and stdlib codec
+├── assets/         Console UI screenshots used in documentation
 ├── cmd/            16 executables (controlplane, gateway, worker, executor, validator,
 │                   blobstore, identityadmin, rooklet, walkthrough, benchmarks, demos)
 ├── infra/          Local systemd units and regional execution bootstrap templates
