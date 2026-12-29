@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go-verify:
+    name: Go verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          check-latest: false
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            labs/wasm-inspect/go.sum
+
+      - name: Verify Go modules
+        run: |
+          go mod verify
+          (cd labs/wasm-inspect && go mod verify)
+
+      - name: Assemble WABT fixtures
+        run: make lab-fixtures engine-fixtures
+
+      - name: Run Go verification, demos, and ABI fuzzing
+        run: make verify demo abi-fuzz
+
+      - name: Setup Python
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Run Python harness tests
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 -m unittest discover -s scripts/remote -p 'test_*.py'
+          python3 -m unittest discover -s labs/prewarm -p 'test_*.py'
+
+      - name: Ensure clean tracked worktree
+        run: git diff --exit-code
+
+  web-verify:
+    name: Web verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Type-check web console
+        run: pnpm --dir web check
+
+      - name: Build web console
+        run: pnpm --dir web build
+
+      - name: Verify embedded console bundle is up to date
+        run: git diff --exit-code -- internal/control/console
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir web exec playwright install --with-deps chromium
+
+      - name: Run Playwright browser and accessibility tests
+        run: pnpm --dir web test

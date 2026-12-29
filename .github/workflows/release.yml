@@ -1,0 +1,186 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to package and release (e.g. v0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build and verify embedded console
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+          git diff --exit-code -- internal/control/console
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          check-latest: false
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            labs/wasm-inspect/go.sum
+
+      - name: Verify Go modules and test suite
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go mod verify
+          (cd labs/wasm-inspect && go mod verify)
+          make lab-fixtures engine-fixtures
+          make verify demo abi-fuzz
+          git diff --exit-code
+
+  publish:
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            RELEASE_TAG="$REF_NAME"
+          fi
+          RELEASE_TAG="${RELEASE_TAG#refs/tags/}"
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "error: resolved release tag is empty" >&2
+            exit 1
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build and verify embedded console
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+          git diff --exit-code -- internal/control/console
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          check-latest: false
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            labs/wasm-inspect/go.sum
+
+      - name: Package reproducible release artifacts
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          ./scripts/package-release.sh "$RELEASE_TAG" dist
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Generate release notes
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          GO_VER="$(cat .go-version)"
+          NODE_VER="$(cat web/.node-version)"
+          COMMIT="$(git rev-parse HEAD)"
+          cat > dist/RELEASE_NOTES.md <<EOF
+          ## Rooklet ${RELEASE_TAG}
+
+          Reproducible release packaged from commit \`${COMMIT}\` with two-pass byte-identical verification for all platform binaries and Wasm guest fixtures (\`CGO_ENABLED=0 -trimpath -buildvcs=false\`).
+
+          ### Included Archives
+
+          - \`rooklet-${RELEASE_TAG}-linux-amd64.tar.gz\`
+          - \`rooklet-${RELEASE_TAG}-linux-arm64.tar.gz\`
+          - \`rooklet-${RELEASE_TAG}-darwin-arm64.tar.gz\`
+          - \`rooklet-${RELEASE_TAG}-darwin-amd64.tar.gz\`
+          - \`rooklet-${RELEASE_TAG}-wasm-fixtures.tar.gz\`
+          - \`SHA256SUMS\`
+
+          ### Platform Binaries
+
+          Each OS/architecture archive includes: \`rooklet\`, \`walkthrough\`, \`controlplane\`, \`blobstore\`, \`identityadmin\`, \`gateway\`, \`worker\`, \`executor\`, \`validator\`, and \`snapshotproxy\`, along with \`infra/local\`, \`infra/regions\`, \`abi/v1.md\`, \`architecture.md\`, \`README.md\`, \`LICENSE\`, and \`BUILD_MANIFEST.txt\`.
+
+          ### Wasm ABI v1 Fixtures
+
+          Included in every platform bundle and in \`rooklet-${RELEASE_TAG}-wasm-fixtures.tar.gz\`: \`hello.wasm\`, \`engine.wasm\`, \`function.wasm\`, \`performance.wasm\`, \`model.wasm\`, plus \`models/sensor-v1/bundle.json\` and \`models/sensor-v1/MODEL_CARD.md\`.
+
+          ### Toolchain Versions
+
+          - Go: \`${GO_VER}\` (\`GOTOOLCHAIN=local\`)
+          - Node.js: \`${NODE_VER}\` (\`pnpm\` from \`web/package.json\`)
+
+          ### Verification
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS
+          # On macOS:
+          shasum -a 256 -c SHA256SUMS
+          \`\`\`
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Rooklet ${{ env.RELEASE_TAG }}
+          body_path: dist/RELEASE_NOTES.md
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
